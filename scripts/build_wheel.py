@@ -10,7 +10,7 @@ import zipfile
 
 DIST_NAME = "slopmachine-pixelator"
 NORM_NAME = "slopmachine_pixelator"
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 PY_TAG = "cp310"
 ABI_TAG = "abi3"
 
@@ -51,6 +51,8 @@ def build_wheel(
         f"Version: {version}\n"
         "Summary: Information-adaptive pixel art engine (Rust + Rayon CPU + wgpu GPU)\n"
         "Requires-Python: >=3.10\n"
+        "Provides-Extra: pillow\n"
+        'Requires-Dist: pillow>=10.0.0; extra == "pillow"\n'
     ).encode("utf-8")
 
     wheel_meta = (
