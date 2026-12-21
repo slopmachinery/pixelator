@@ -1,0 +1,123 @@
+FROM rust:1-bookworm AS builder
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3 \
+    python3-dev \
+    python3-pip \
+    python3-pil \
+    ffmpeg \
+    pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /work
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY scripts ./scripts
+
+# Run Rust core unit tests on Linux
+RUN cargo test -p pixelator-core
+
+# Build Linux release binaries and PyO3 extension (_native -> lib_native.so)
+ENV PYO3_PYTHON=/usr/bin/python3
+RUN cargo build --release -p pixelator-cli -p pixelator-py && \
+    mkdir -p /out && \
+    cp target/release/pixelator-rs /out/pixelator-rs && \
+    cp target/release/pixelator-video-rs /out/pixelator-video-rs && \
+    python3 scripts/build_wheel.py \
+      --native target/release/lib_native.so \
+      --plat manylinux_2_36_x86_64 \
+      --out-dir /out
+
+# Install the built wheel and run Linux end-to-end tests
+COPY demo_source.jpg ./
+RUN pip install --break-system-packages --no-deps /out/slopmachine_pixelator-0.1.0-cp310-abi3-manylinux_2_36_x86_64.whl && \
+    python3 - <<'EOF'
+import json, struct, subprocess
+from multiprocessing.shared_memory import SharedMemory
+from PIL import Image
+import slopmachine.pixelator as px
+
+print("Imported:", px.__name__, px.__version__)
+img = Image.open("demo_source.jpg").convert("RGBA")
+w, h = img.size
+raw = img.tobytes()
+
+# 1. PyO3 Linux wheel test
+res = px.pixelate_rgba(raw, w, h, 64, 43, colors=16)
+assert res["width"] == 64 and res["height"] == 43 and len(res["rgba"]) == 64 * 43 * 4
+vres = px.pixelate_video_frames([raw, raw], w, h, 32, 22, colors=8)
+assert len(vres["frames"]) == 2
+print("Linux wheel (slopmachine.pixelator) PASS")
+
+# 2. POSIX SharedMemory test
+p = subprocess.Popen(
+    ["/out/pixelator-rs", "--serve"],
+    stdin=subprocess.PIPE,
+    stdout=subprocess.PIPE,
+    text=True,
+)
+ready = json.loads(p.stdout.readline())
+assert ready["status"] == "ready", ready
+
+in_shm = SharedMemory(create=True, size=len(raw))
+in_shm.buf[:len(raw)] = raw
+req = {
+    "shm_input": {"name": in_shm.name, "in_width": w, "in_height": h, "has_alpha": False},
+    "shm_output": True,
+    "width": 64,
+    "colors": 16,
+}
+p.stdin.write(json.dumps(req) + "\n")
+p.stdin.flush()
+resp = json.loads(p.stdout.readline())
+assert resp["status"] == "ok" and "shm_output" in resp, resp
+
+out_spec = resp["shm_output"]
+out_shm = SharedMemory(name=out_spec["name"])
+out_bytes = bytes(out_shm.buf[:out_spec["size"]])
+assert len(out_bytes) == 64 * 43 * 4 and any(b != 0 for b in out_bytes)
+out_shm.close()
+
+p.stdin.write(json.dumps({"cmd": "release_shm", "name": out_spec["name"]}) + "\n")
+p.stdin.flush()
+rel = json.loads(p.stdout.readline())
+assert rel["status"] == "ok" and rel["released"] == out_spec["name"]
+
+in_shm.close()
+in_shm.unlink()
+
+p.stdin.write(json.dumps({"cmd": "quit"}) + "\n")
+p.stdin.flush()
+p.stdout.readline()
+assert p.wait(timeout=5) == 0
+print("Linux POSIX SharedMemory PASS")
+
+# 3. MessagePack framing test
+p2 = subprocess.Popen(
+    ["/out/pixelator-rs", "--serve", "--protocol", "msgpack"],
+    stdin=subprocess.PIPE,
+    stdout=subprocess.PIPE,
+)
+def read_mp(stream):
+    n = struct.unpack("<I", stream.read(4))[0]
+    return stream.read(n)
+
+assert b"ready" in read_mp(p2.stdout)
+ping_mp = b"\x81\xa3cmd\xa4ping"
+p2.stdin.write(struct.pack("<I", len(ping_mp)) + ping_mp)
+p2.stdin.flush()
+assert b"pong" in read_mp(p2.stdout)
+quit_mp = b"\x81\xa3cmd\xa4quit"
+p2.stdin.write(struct.pack("<I", len(quit_mp)) + quit_mp)
+p2.stdin.flush()
+assert b"bye" in read_mp(p2.stdout)
+assert p2.wait(timeout=5) == 0
+print("Linux MessagePack PASS")
+print("ALL LINUX WHEEL TESTS PASS!")
+EOF
+
+FROM scratch AS wheel
+COPY --from=builder /out/*.whl /
+
+FROM scratch AS artifacts
+COPY --from=builder /out/ /

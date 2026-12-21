@@ -1,0 +1,7 @@
+.git
+.venv
+target
+web/pkg
+crates/pixelator-wasm/pkg
+__pycache__
+*.pyc
