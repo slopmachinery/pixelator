@@ -1,0 +1,13 @@
+[package]
+name = "pixelator-py"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+pixelator-core = { path = "../pixelator-core", features = ["rayon", "gpu"] }
+pollster = "0.4"
+pyo3 = { version = "0.24", features = ["extension-module", "abi3-py310"] }

@@ -4,6 +4,7 @@ members = [
     "crates/pixelator-core",
     "crates/pixelator-cli",
     "crates/pixelator-wasm",
+    "crates/pixelator-py",
 ]
 
 [workspace.package]
