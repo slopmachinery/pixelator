@@ -1,0 +1,155 @@
+name: Release slopmachine-pixelator (Python Wheels & sdist)
+
+on:
+  push:
+    tags:
+      - "py-v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version override for manual run (e.g. 0.1.0)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.get_ver.outputs.version }}
+    steps:
+      - id: get_ver
+        run: |
+          if [ -n "${{ inputs.version }}" ]; then
+            VER="${{ inputs.version }}"
+          else
+            VER="${GITHUB_REF_NAME#py-v}"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "Resolved package version: ${VER}"
+
+  linux:
+    needs: version
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target: [x86_64, aarch64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sync version from tag
+        shell: bash
+        run: |
+          VER="${{ needs.version.outputs.version }}"
+          sed -i "s/^version = \".*\"/version = \"${VER}\"/" Cargo.toml
+          sed -i "s/^version = \".*\"/version = \"${VER}\"/" crates/pixelator-py/pyproject.toml
+          sed -i "s/^__version__ = \".*\"/__version__ = \"${VER}\"/" crates/pixelator-py/python/slopmachine/pixelator/__init__.py
+
+      - name: Build Linux manylinux_2_28 wheel (${{ matrix.target }})
+        uses: PyO3/maturin-action@v1
+        with:
+          working-directory: crates/pixelator-py
+          target: ${{ matrix.target }}
+          args: --release --out ../../dist
+          manylinux: 2_28
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-linux-${{ matrix.target }}
+          path: dist/*.whl
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        target: [x64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sync version from tag
+        shell: pwsh
+        run: |
+          $ver = "${{ needs.version.outputs.version }}"
+          (Get-Content Cargo.toml) -replace '^version = ".*"', "version = `"$ver`"" | Set-Content Cargo.toml
+          (Get-Content crates/pixelator-py/pyproject.toml) -replace '^version = ".*"', "version = `"$ver`"" | Set-Content crates/pixelator-py/pyproject.toml
+          (Get-Content crates/pixelator-py/python/slopmachine/pixelator/__init__.py) -replace '^__version__ = ".*"', "__version__ = `"$ver`"" | Set-Content crates/pixelator-py/python/slopmachine/pixelator/__init__.py
+
+      - name: Build Windows wheel (${{ matrix.target }})
+        uses: PyO3/maturin-action@v1
+        with:
+          working-directory: crates/pixelator-py
+          target: ${{ matrix.target }}
+          args: --release --out ../../dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-windows-${{ matrix.target }}
+          path: dist/*.whl
+
+  macos:
+    needs: version
+    runs-on: macos-latest
+    strategy:
+      matrix:
+        target: [aarch64, x86_64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sync version from tag
+        shell: bash
+        run: |
+          VER="${{ needs.version.outputs.version }}"
+          sed -i '' "s/^version = \".*\"/version = \"${VER}\"/" Cargo.toml
+          sed -i '' "s/^version = \".*\"/version = \"${VER}\"/" crates/pixelator-py/pyproject.toml
+          sed -i '' "s/^__version__ = \".*\"/__version__ = \"${VER}\"/" crates/pixelator-py/python/slopmachine/pixelator/__init__.py
+
+      - name: Build macOS wheel (${{ matrix.target }})
+        uses: PyO3/maturin-action@v1
+        with:
+          working-directory: crates/pixelator-py
+          target: ${{ matrix.target }}
+          args: --release --out ../../dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-macos-${{ matrix.target }}
+          path: dist/*.whl
+
+  sdist:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build sdist
+        run: |
+          VER="${{ needs.version.outputs.version }}"
+          sed -i "s/^__version__ = \".*\"/__version__ = \"${VER}\"/" crates/pixelator-py/python/slopmachine/pixelator/__init__.py
+          python3 scripts/build_sdist.py --version "${VER}" --out-dir dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+
+  release:
+    needs: [version, linux, windows, macos, sdist]
+    if: startsWith(github.ref, 'refs/tags/py-v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create GitHub Release and attach wheels + sdist
+        uses: softprops/action-gh-release@v2
+        with:
+          name: slopmachine-pixelator v${{ needs.version.outputs.version }}
+          generate_release_notes: true
+          files: |
+            artifacts/*.whl
+            artifacts/*.tar.gz

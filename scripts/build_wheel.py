@@ -25,11 +25,12 @@ def build_wheel(
     plat_tag: str,
     out_dir: Path,
     python_src: Path,
+    version: str = VERSION,
 ) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
-    wheel_name = f"{NORM_NAME}-{VERSION}-{PY_TAG}-{ABI_TAG}-{plat_tag}.whl"
+    wheel_name = f"{NORM_NAME}-{version}-{PY_TAG}-{ABI_TAG}-{plat_tag}.whl"
     wheel_path = out_dir / wheel_name
-    dist_info = f"{NORM_NAME}-{VERSION}.dist-info"
+    dist_info = f"{NORM_NAME}-{version}.dist-info"
 
     is_win = "win" in plat_tag
     native_arcname = (
@@ -47,7 +48,7 @@ def build_wheel(
     metadata = (
         "Metadata-Version: 2.1\n"
         f"Name: {DIST_NAME}\n"
-        f"Version: {VERSION}\n"
+        f"Version: {version}\n"
         "Summary: Information-adaptive pixel art engine (Rust + Rayon CPU + wgpu GPU)\n"
         "Requires-Python: >=3.10\n"
     ).encode("utf-8")
@@ -91,8 +92,9 @@ def main() -> None:
         type=Path,
         default=Path("crates/pixelator-py/python"),
     )
+    parser.add_argument("--version", type=str, default=VERSION)
     args = parser.parse_args()
-    whl = build_wheel(args.native, args.plat, args.out_dir, args.python_src)
+    whl = build_wheel(args.native, args.plat, args.out_dir, args.python_src, args.version)
     print(whl)
 
 
