@@ -1,0 +1,13 @@
+[package]
+name = "pixelator-wasm"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+js-sys = "0.3"
+pixelator-core = { path = "../pixelator-core", features = ["gpu"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"

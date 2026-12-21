@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <title>Pixelator WASM Demo</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #181a1f; color: #e8eaed; margin: 24px; }
+    .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 12px; }
+    label { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; }
+    .progress-wrap {
+      display: flex; align-items: center; gap: 12px;
+      margin-bottom: 16px; max-width: 680px;
+    }
+    .progress-track {
+      flex: 1; height: 10px; border-radius: 5px;
+      background: #2b2f38; overflow: hidden; border: 1px solid #3c4250;
+    }
+    .progress-fill {
+      height: 100%; width: 0%;
+      background: linear-gradient(90deg, #4f8cff, #48d1cc);
+      transition: width 80ms linear;
+    }
+    #stageLabel { font-size: 13px; color: #9aa0a6; min-width: 260px; }
+    .canvases { display: flex; gap: 16px; flex-wrap: wrap; align-items: flex-start; }
+    canvas { image-rendering: pixelated; border: 1px solid #444; background: repeating-conic-gradient(#333 0% 25%, #222 0% 50%) 50% / 16px 16px; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+  </style>
+</head>
+<body>
+  <h2>Pixelator (Rust + WASM / WebGPU) — <a href="./video.html" style="color:#6ea8fe;font-size:15px;">Video Demo →</a></h2>
+  <div class="controls">
+    <input type="file" id="fileInput" accept="image/*" />
+    <label>W <input type="number" id="outW" value="64" min="4" max="512" style="width:64px"></label>
+    <label>K <input type="number" id="colors" value="16" min="0" max="256" style="width:56px"></label>
+    <label>Exag <input type="range" id="exag" min="0" max="3" step="0.1" value="1.0"><span id="exagVal">1.0</span></label>
+    <label>Chroma <input type="range" id="chroma" min="0" max="2" step="0.1" value="1.0"><span id="chromaVal">1.0</span></label>
+    <label><input type="checkbox" id="smooth" checked>Smooth</label>
+    <label><input type="checkbox" id="denoise" checked>Denoise</label>
+    <label><input type="checkbox" id="repeatX">Repeat X</label>
+    <label><input type="checkbox" id="repeatY">Repeat Y</label>
+    <label><input type="checkbox" id="nearest">Nearest</label>
+    <label><input type="checkbox" id="useGpu">WebGPU</label>
+    <button id="runBtn">Run</button>
+  </div>
+  <div class="progress-wrap">
+    <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
+    <span id="stageLabel">Initializing WASM...</span>
+  </div>
+  <div class="canvases">
+    <canvas id="srcCanvas"></canvas>
+    <canvas id="outCanvas"></canvas>
+  </div>
+
+  <script type="module">
+    import init, { pixelate_image_rgba_progress, WasmGpuPixelator } from "./pkg/pixelator_wasm.js";
+
+    const stageLabel = document.getElementById("stageLabel");
+    const progressFill = document.getElementById("progressFill");
+    const runBtn = document.getElementById("runBtn");
+    const srcCanvas = document.getElementById("srcCanvas");
+    const outCanvas = document.getElementById("outCanvas");
+    const srcCtx = srcCanvas.getContext("2d", { willReadFrequently: true });
+    const outCtx = outCanvas.getContext("2d");
+    const gpuCheckbox = document.getElementById("useGpu");
+
+    let gpuPixelator = null;
+    let loaded = false;
+    let hasAlpha = false;
+    let running = false;
+
+    function setProgress(stage, ratio) {
+      const pct = Math.round(Math.max(0, Math.min(1, ratio)) * 100);
+      progressFill.style.width = `${pct}%`;
+      stageLabel.textContent = `${stage} (${pct}%)`;
+    }
+
+    // Async progress callback: updates DOM and yields one animation frame so browser repaints
+    async function onProgress(stage, ratio) {
+      setProgress(stage, ratio);
+      await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+    }
+
+    setProgress("Loading WASM module...", 0.3);
+    await init();
+
+    if (navigator.gpu) {
+      setProgress("Initializing WebGPU device & WGSL shaders...", 0.65);
+      try {
+        gpuPixelator = await WasmGpuPixelator.create();
+        gpuCheckbox.checked = true;
+        gpuCheckbox.disabled = false;
+        progressFill.style.width = "100%";
+        stageLabel.textContent = "Ready (WebGPU). Select an image.";
+      } catch (err) {
+        gpuCheckbox.checked = false;
+        gpuCheckbox.disabled = true;
+        progressFill.style.width = "100%";
+        stageLabel.textContent = `WebGPU unavailable; Ready (WASM CPU).`;
+      }
+    } else {
+      gpuCheckbox.checked = false;
+      gpuCheckbox.disabled = true;
+      progressFill.style.width = "100%";
+      stageLabel.textContent = "Ready (WASM CPU). Select an image.";
+    }
+
+    document.getElementById("exag").oninput = (e) => {
+      document.getElementById("exagVal").textContent = e.target.value;
+    };
+    document.getElementById("chroma").oninput = (e) => {
+      document.getElementById("chromaVal").textContent = e.target.value;
+    };
+
+    document.getElementById("fileInput").onchange = async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      await onProgress("Decoding image...", 0.05);
+      const bmp = await createImageBitmap(file);
+      srcCanvas.width = bmp.width;
+      srcCanvas.height = bmp.height;
+      srcCtx.clearRect(0, 0, bmp.width, bmp.height);
+      srcCtx.drawImage(bmp, 0, 0);
+      const data = srcCtx.getImageData(0, 0, bmp.width, bmp.height).data;
+      hasAlpha = false;
+      for (let i = 3; i < data.length; i += 4) {
+        if (data[i] < 255) { hasAlpha = true; break; }
+      }
+      loaded = true;
+      await run();
+    };
+
+    async function run() {
+      if (!loaded || running) return;
+      running = true;
+      runBtn.disabled = true;
+      try {
+        const inW = srcCanvas.width;
+        const inH = srcCanvas.height;
+        const outW = parseInt(document.getElementById("outW").value, 10) || 64;
+        const outH = Math.max(1, Math.round(inH * (outW / inW)));
+        const K = parseInt(document.getElementById("colors").value, 10) || 0;
+        const exag = parseFloat(document.getElementById("exag").value);
+        const chroma = parseFloat(document.getElementById("chroma").value);
+        const smooth = document.getElementById("smooth").checked;
+        const denoise = document.getElementById("denoise").checked;
+        const repeatX = document.getElementById("repeatX").checked;
+        const repeatY = document.getElementById("repeatY").checked;
+        const nearest = document.getElementById("nearest").checked;
+        const useGpu = gpuCheckbox.checked && gpuPixelator !== null;
+
+        await onProgress("Reading canvas pixels...", 0.02);
+        const imgData = srcCtx.getImageData(0, 0, inW, inH);
+        const bytes = new Uint8Array(imgData.data.buffer);
+
+        const t0 = performance.now();
+        let res;
+        if (useGpu) {
+          res = await gpuPixelator.pixelate_image_rgba_progress(
+            bytes, inW, inH, outW, outH, K,
+            exag, chroma, smooth, denoise, repeatX, repeatY, nearest, hasAlpha, 42,
+            onProgress
+          );
+        } else {
+          res = await pixelate_image_rgba_progress(
+            bytes, inW, inH, outW, outH, K,
+            exag, chroma, smooth, denoise, repeatX, repeatY, nearest, hasAlpha, 42,
+            onProgress
+          );
+        }
+        const dt = (performance.now() - t0).toFixed(1);
+
+        outCanvas.width = res.width;
+        outCanvas.height = res.height;
+        outCanvas.style.width = `${inW}px`;
+        outCanvas.style.height = `${inH}px`;
+        const outData = new ImageData(new Uint8ClampedArray(res.rgba), res.width, res.height);
+        outCtx.putImageData(outData, 0, 0);
+        res.free();
+
+        progressFill.style.width = "100%";
+        stageLabel.textContent = `Done (${useGpu ? "WebGPU" : "WASM CPU"}): ${outW}x${outH} in ${dt} ms`;
+      } catch (err) {
+        stageLabel.textContent = `Error: ${err}`;
+      } finally {
+        running = false;
+        runBtn.disabled = false;
+      }
+    }
+
+    runBtn.onclick = run;
+  </script>
+</body>
+</html>

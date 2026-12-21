@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <title>Pixelator Video WASM Demo</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #181a1f; color: #e8eaed; margin: 24px; }
+    a { color: #6ea8fe; }
+    .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 12px; }
+    label { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; }
+    .progress-wrap {
+      display: flex; align-items: center; gap: 12px;
+      margin-bottom: 16px; max-width: 720px;
+    }
+    .progress-track {
+      flex: 1; height: 10px; border-radius: 5px;
+      background: #2b2f38; overflow: hidden; border: 1px solid #3c4250;
+    }
+    .progress-fill {
+      height: 100%; width: 0%;
+      background: linear-gradient(90deg, #4f8cff, #48d1cc);
+      transition: width 80ms linear;
+    }
+    #stageLabel { font-size: 13px; color: #9aa0a6; min-width: 300px; }
+    .stage { display: flex; gap: 16px; flex-wrap: wrap; align-items: flex-start; margin-bottom: 12px; }
+    video, canvas {
+      border: 1px solid #444; background: #111;
+      max-width: 480px;
+    }
+    canvas { image-rendering: pixelated; }
+    .playback { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+  </style>
+</head>
+<body>
+  <h2>Pixelator Video (Rust + WASM / WebGPU) — <a href="./index.html" style="font-size:15px;">← Image Demo</a></h2>
+
+  <div class="controls">
+    <input type="file" id="fileInput" accept="video/*" />
+    <label>W <input type="number" id="outW" value="48" min="4" max="256" style="width:60px"></label>
+    <label>FPS <input type="number" id="fps" value="8" min="1" max="30" step="1" style="width:52px"></label>
+    <label>K <input type="number" id="colors" value="16" min="0" max="256" style="width:56px"></label>
+    <label>Palette
+      <select id="paletteMode">
+        <option value="shared">Shared</option>
+        <option value="per-frame">Per-frame</option>
+      </select>
+    </label>
+    <label>Exag <input type="range" id="exag" min="0" max="3" step="0.1" value="1.0"><span id="exagVal">1.0</span></label>
+    <label>Chroma <input type="range" id="chroma" min="0" max="2" step="0.1" value="1.0"><span id="chromaVal">1.0</span></label>
+    <label><input type="checkbox" id="smooth" checked>Smooth</label>
+    <label><input type="checkbox" id="denoise" checked>Denoise</label>
+    <label><input type="checkbox" id="repeatX">Repeat X</label>
+    <label><input type="checkbox" id="repeatY">Repeat Y</label>
+    <label><input type="checkbox" id="repeatT">Loop T</label>
+    <label><input type="checkbox" id="nearest">Nearest</label>
+    <label><input type="checkbox" id="useGpu">WebGPU</label>
+    <button id="runBtn" disabled>Run</button>
+  </div>
+
+  <div class="progress-wrap">
+    <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
+    <span id="stageLabel">Initializing WASM...</span>
+  </div>
+
+  <div class="stage">
+    <div>
+      <div style="font-size:12px;color:#9aa0a6;margin-bottom:4px;">Source Video</div>
+      <video id="srcVideo" controls muted playsinline style="width:420px;"></video>
+    </div>
+    <div>
+      <div style="font-size:12px;color:#9aa0a6;margin-bottom:4px;">Pixelated Output</div>
+      <canvas id="outCanvas" style="width:420px;height:236px;"></canvas>
+    </div>
+  </div>
+
+  <div class="playback">
+    <button id="playBtn" disabled>Play / Pause</button>
+    <input type="range" id="frameSlider" min="0" max="0" value="0" style="width:260px;" disabled />
+    <span id="frameInfo" style="font-size:13px;color:#9aa0a6;">0 / 0</span>
+    <button id="exportBtn" disabled>Export WebM</button>
+  </div>
+
+  <script type="module">
+    import init, { pixelate_video_rgba_progress, WasmGpuPixelator } from "./pkg/pixelator_wasm.js";
+
+    const stageLabel = document.getElementById("stageLabel");
+    const progressFill = document.getElementById("progressFill");
+    const runBtn = document.getElementById("runBtn");
+    const playBtn = document.getElementById("playBtn");
+    const exportBtn = document.getElementById("exportBtn");
+    const frameSlider = document.getElementById("frameSlider");
+    const frameInfo = document.getElementById("frameInfo");
+    const srcVideo = document.getElementById("srcVideo");
+    const outCanvas = document.getElementById("outCanvas");
+    const outCtx = outCanvas.getContext("2d");
+    const gpuCheckbox = document.getElementById("useGpu");
+
+    let gpuPixelator = null;
+    let videoReady = false;
+    let running = false;
+
+    // Rendered frames state for playback
+    let outFrames = [];
+    let outFps = 8;
+    let curFrame = 0;
+    let playing = false;
+    let playTimer = null;
+
+    function setProgress(stage, ratio) {
+      const pct = Math.round(Math.max(0, Math.min(1, ratio)) * 100);
+      progressFill.style.width = `${pct}%`;
+      stageLabel.textContent = `${stage} (${pct}%)`;
+    }
+
+    async function onProgress(stage, ratio) {
+      setProgress(stage, ratio);
+      await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+    }
+
+    setProgress("Loading WASM module...", 0.3);
+    await init();
+
+    if (navigator.gpu) {
+      setProgress("Initializing WebGPU device & WGSL shaders...", 0.65);
+      try {
+        gpuPixelator = await WasmGpuPixelator.create();
+        gpuCheckbox.checked = true;
+        gpuCheckbox.disabled = false;
+        progressFill.style.width = "100%";
+        stageLabel.textContent = "Ready (WebGPU). Select a video file.";
+      } catch (err) {
+        gpuCheckbox.checked = false;
+        gpuCheckbox.disabled = true;
+        progressFill.style.width = "100%";
+        stageLabel.textContent = "WebGPU unavailable; Ready (WASM CPU).";
+      }
+    } else {
+      gpuCheckbox.checked = false;
+      gpuCheckbox.disabled = true;
+      progressFill.style.width = "100%";
+      stageLabel.textContent = "Ready (WASM CPU). Select a video file.";
+    }
+
+    document.getElementById("exag").oninput = (e) => {
+      document.getElementById("exagVal").textContent = e.target.value;
+    };
+    document.getElementById("chroma").oninput = (e) => {
+      document.getElementById("chromaVal").textContent = e.target.value;
+    };
+
+    document.getElementById("fileInput").onchange = (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      stopPlayback();
+      srcVideo.src = URL.createObjectURL(file);
+      srcVideo.onloadedmetadata = () => {
+        videoReady = true;
+        runBtn.disabled = false;
+        stageLabel.textContent = `Loaded: ${srcVideo.videoWidth}x${srcVideo.videoHeight}, ${srcVideo.duration.toFixed(1)}s. Click Run.`;
+      };
+    };
+
+    function seekVideo(video, timeSec) {
+      return new Promise((resolve) => {
+        const onSeeked = () => {
+          video.removeEventListener("seeked", onSeeked);
+          resolve();
+        };
+        video.addEventListener("seeked", onSeeked);
+        video.currentTime = Math.min(timeSec, Math.max(0, video.duration - 0.001));
+      });
+    }
+
+    async function extractFrames(video, fps, maxWorkDim = 256) {
+      const srcW = video.videoWidth;
+      const srcH = video.videoHeight;
+      const maxSide = Math.max(srcW, srcH);
+      const scale = maxSide > maxWorkDim ? maxWorkDim / maxSide : 1.0;
+      const workW = Math.max(2, Math.round(srcW * scale));
+      const workH = Math.max(2, Math.round(srcH * scale));
+
+      const frameCount = Math.max(1, Math.round(video.duration * fps));
+      const workCanvas = document.createElement("canvas");
+      workCanvas.width = workW;
+      workCanvas.height = workH;
+      const wCtx = workCanvas.getContext("2d", { willReadFrequently: true });
+
+      const frameBytes = workW * workH * 4;
+      const allBytes = new Uint8Array(frameCount * frameBytes);
+
+      video.pause();
+      for (let t = 0; t < frameCount; t++) {
+        const timeSec = t / fps;
+        await seekVideo(video, timeSec);
+        wCtx.drawImage(video, 0, 0, workW, workH);
+        const data = wCtx.getImageData(0, 0, workW, workH).data;
+        allBytes.set(data, t * frameBytes);
+        if (t % 2 === 0 || t + 1 === frameCount) {
+          await onProgress(`Extracting frames: ${t + 1}/${frameCount}`, 0.25 * ((t + 1) / frameCount));
+        }
+      }
+      return { allBytes, frameCount, workW, workH };
+    }
+
+    function showFrame(idx) {
+      if (!outFrames.length) return;
+      curFrame = ((idx % outFrames.length) + outFrames.length) % outFrames.length;
+      outCtx.putImageData(outFrames[curFrame], 0, 0);
+      frameSlider.value = String(curFrame);
+      frameInfo.textContent = `${curFrame + 1} / ${outFrames.length}`;
+    }
+
+    function stopPlayback() {
+      playing = false;
+      if (playTimer !== null) {
+        clearInterval(playTimer);
+        playTimer = null;
+      }
+    }
+
+    function startPlayback() {
+      if (!outFrames.length) return;
+      stopPlayback();
+      playing = true;
+      playTimer = setInterval(() => {
+        showFrame(curFrame + 1);
+      }, Math.max(16, Math.round(1000 / outFps)));
+    }
+
+    playBtn.onclick = () => {
+      if (playing) stopPlayback();
+      else startPlayback();
+    };
+
+    frameSlider.oninput = (e) => {
+      stopPlayback();
+      showFrame(parseInt(e.target.value, 10));
+    };
+
+    exportBtn.onclick = async () => {
+      if (!outFrames.length || typeof MediaRecorder === "undefined") return;
+      stopPlayback();
+      exportBtn.disabled = true;
+      try {
+        const expCanvas = document.createElement("canvas");
+        const scale = Math.max(1, Math.round(480 / outCanvas.width));
+        expCanvas.width = outCanvas.width * scale;
+        expCanvas.height = outCanvas.height * scale;
+        const eCtx = expCanvas.getContext("2d");
+        eCtx.imageSmoothingEnabled = false;
+
+        const stream = expCanvas.captureStream(outFps);
+        const recorder = new MediaRecorder(stream, { mimeType: "video/webm" });
+        const chunks = [];
+        recorder.ondataavailable = (ev) => { if (ev.data.size > 0) chunks.push(ev.data); };
+        const stopped = new Promise((resolve) => { recorder.onstop = resolve; });
+        recorder.start();
+
+        const tmp = document.createElement("canvas");
+        tmp.width = outCanvas.width;
+        tmp.height = outCanvas.height;
+        const tCtx = tmp.getContext("2d");
+        const frameMs = Math.max(20, Math.round(1000 / outFps));
+
+        for (let t = 0; t < outFrames.length; t++) {
+          tCtx.putImageData(outFrames[t], 0, 0);
+          eCtx.drawImage(tmp, 0, 0, expCanvas.width, expCanvas.height);
+          setProgress(`Recording WebM: ${t + 1}/${outFrames.length}`, (t + 1) / outFrames.length);
+          await new Promise((r) => setTimeout(r, frameMs));
+        }
+
+        recorder.stop();
+        await stopped;
+        const blob = new Blob(chunks, { type: "video/webm" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = "pixelated.webm";
+        a.click();
+        stageLabel.textContent = "Exported pixelated.webm";
+      } catch (err) {
+        stageLabel.textContent = `Export failed: ${err}`;
+      } finally {
+        exportBtn.disabled = false;
+      }
+    };
+
+    runBtn.onclick = async () => {
+      if (!videoReady || running) return;
+      running = true;
+      runBtn.disabled = true;
+      playBtn.disabled = true;
+      exportBtn.disabled = true;
+      frameSlider.disabled = true;
+      stopPlayback();
+
+      try {
+        const outW = parseInt(document.getElementById("outW").value, 10) || 48;
+        outFps = parseFloat(document.getElementById("fps").value) || 8;
+        const K = parseInt(document.getElementById("colors").value, 10) || 0;
+        const perFrame = document.getElementById("paletteMode").value === "per-frame";
+        const exag = parseFloat(document.getElementById("exag").value);
+        const chroma = parseFloat(document.getElementById("chroma").value);
+        const smooth = document.getElementById("smooth").checked;
+        const denoise = document.getElementById("denoise").checked;
+        const repeatX = document.getElementById("repeatX").checked;
+        const repeatY = document.getElementById("repeatY").checked;
+        const repeatT = document.getElementById("repeatT").checked;
+        const nearest = document.getElementById("nearest").checked;
+        const useGpu = gpuCheckbox.checked && gpuPixelator !== null;
+
+        const t0 = performance.now();
+        const { allBytes, frameCount, workW, workH } = await extractFrames(srcVideo, outFps, Math.max(256, outW * 2));
+        const outH = Math.max(1, Math.round(workH * (outW / workW)));
+
+        // Map WASM progress [0, 1] into overall [0.25, 1.0]
+        const mappedProgress = async (stage, ratio) => {
+          await onProgress(stage, 0.25 + 0.75 * ratio);
+        };
+
+        let res;
+        if (useGpu) {
+          res = await gpuPixelator.pixelate_video_rgba_progress(
+            allBytes, frameCount, workW, workH, outW, outH, K,
+            perFrame, exag, chroma, smooth, denoise, repeatX, repeatY, repeatT, nearest, 42,
+            mappedProgress
+          );
+        } else {
+          res = await pixelate_video_rgba_progress(
+            allBytes, frameCount, workW, workH, outW, outH, K,
+            perFrame, exag, chroma, smooth, denoise, repeatX, repeatY, repeatT, nearest, 42,
+            mappedProgress
+          );
+        }
+
+        const dt = ((performance.now() - t0) / 1000).toFixed(2);
+        const raw = res.rgba_frames;
+        const nFrames = res.frame_count;
+        const rw = res.width;
+        const rh = res.height;
+        const fBytes = rw * rh * 4;
+
+        outFrames = [];
+        for (let t = 0; t < nFrames; t++) {
+          const slice = new Uint8ClampedArray(raw.subarray(t * fBytes, (t + 1) * fBytes));
+          outFrames.push(new ImageData(slice, rw, rh));
+        }
+        res.free();
+
+        outCanvas.width = rw;
+        outCanvas.height = rh;
+        outCanvas.style.width = "420px";
+        outCanvas.style.height = `${Math.round(420 * (rh / rw))}px`;
+
+        frameSlider.max = String(Math.max(0, outFrames.length - 1));
+        frameSlider.disabled = false;
+        playBtn.disabled = false;
+        exportBtn.disabled = false;
+
+        progressFill.style.width = "100%";
+        stageLabel.textContent = `Done (${useGpu ? "WebGPU" : "WASM CPU"}): ${rw}x${rh} × ${nFrames}f in ${dt}s`;
+        showFrame(0);
+        startPlayback();
+      } catch (err) {
+        stageLabel.textContent = `Error: ${err}`;
+      } finally {
+        running = false;
+        runBtn.disabled = false;
+      }
+    };
+  </script>
+</body>
+</html>
