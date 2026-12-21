@@ -20,15 +20,15 @@ def add_bytes(tf: tarfile.TarFile, arcname: str, data: bytes) -> None:
     tf.addfile(info, io.BytesIO(data))
 
 
-def build_sdist(repo_root: Path, out_dir: Path) -> Path:
+def build_sdist(repo_root: Path, out_dir: Path, version: str = VERSION) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
-    prefix = f"{NORM_NAME}-{VERSION}"
+    prefix = f"{NORM_NAME}-{version}"
     sdist_path = out_dir / f"{prefix}.tar.gz"
 
     pkg_info = (
         "Metadata-Version: 2.1\n"
         f"Name: {DIST_NAME}\n"
-        f"Version: {VERSION}\n"
+        f"Version: {version}\n"
         "Summary: Information-adaptive pixel art engine (Rust + Rayon CPU + wgpu GPU)\n"
         "Requires-Python: >=3.10\n"
     ).encode("utf-8")
@@ -40,7 +40,7 @@ def build_sdist(repo_root: Path, out_dir: Path) -> Path:
         'build-backend = "maturin"\n\n'
         "[project]\n"
         f'name = "{DIST_NAME}"\n'
-        f'version = "{VERSION}"\n'
+        f'version = "{version}"\n'
         'description = "Information-adaptive pixel art engine (Rust + Rayon CPU + wgpu GPU)"\n'
         'requires-python = ">=3.10"\n\n'
         "[tool.maturin]\n"
@@ -59,7 +59,7 @@ def build_sdist(repo_root: Path, out_dir: Path) -> Path:
         '    "crates/pixelator-py",\n'
         "]\n\n"
         "[workspace.package]\n"
-        f'version = "{VERSION}"\n'
+        f'version = "{version}"\n'
         'edition = "2024"\n\n'
         "[profile.release]\n"
         "opt-level = 3\n"
@@ -99,8 +99,9 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo-root", type=Path, default=Path("."))
     parser.add_argument("--out-dir", type=Path, default=Path("dist"))
+    parser.add_argument("--version", type=str, default=VERSION)
     args = parser.parse_args()
-    sdist = build_sdist(args.repo_root.resolve(), args.out_dir)
+    sdist = build_sdist(args.repo_root.resolve(), args.out_dir, args.version)
     print(sdist)
 
 
