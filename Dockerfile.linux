@@ -30,7 +30,7 @@ RUN cargo build --release -p pixelator-cli -p pixelator-py && \
 
 # Install the built wheel and run Linux end-to-end tests
 COPY demo_source.jpg ./
-RUN pip install --break-system-packages --no-deps /out/slopmachine_pixelator-0.1.0-cp310-abi3-manylinux_2_36_x86_64.whl && \
+RUN pip install --break-system-packages --no-deps /out/slopmachine_pixelator-0.1.1-cp310-abi3-manylinux_2_36_x86_64.whl && \
     python3 - <<'EOF'
 import json, struct, subprocess
 from multiprocessing.shared_memory import SharedMemory

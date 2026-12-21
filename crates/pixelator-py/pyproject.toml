@@ -4,9 +4,12 @@ build-backend = "maturin"
 
 [project]
 name = "slopmachine-pixelator"
-version = "0.1.0"
+version = "0.1.1"
 description = "Information-adaptive pixel art engine (Rust + Rayon CPU + wgpu GPU)"
 requires-python = ">=3.10"
+
+[project.optional-dependencies]
+pillow = ["pillow>=10.0.0"]
 
 [tool.maturin]
 python-source = "python"

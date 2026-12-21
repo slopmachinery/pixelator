@@ -9,7 +9,7 @@ import tarfile
 
 DIST_NAME = "slopmachine-pixelator"
 NORM_NAME = "slopmachine_pixelator"
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 
 
 def add_bytes(tf: tarfile.TarFile, arcname: str, data: bytes) -> None:
@@ -31,6 +31,8 @@ def build_sdist(repo_root: Path, out_dir: Path, version: str = VERSION) -> Path:
         f"Version: {version}\n"
         "Summary: Information-adaptive pixel art engine (Rust + Rayon CPU + wgpu GPU)\n"
         "Requires-Python: >=3.10\n"
+        "Provides-Extra: pillow\n"
+        'Requires-Dist: pillow>=10.0.0; extra == "pillow"\n'
     ).encode("utf-8")
 
     # Root pyproject.toml inside sdist pointing maturin at crates/pixelator-py
@@ -43,6 +45,8 @@ def build_sdist(repo_root: Path, out_dir: Path, version: str = VERSION) -> Path:
         f'version = "{version}"\n'
         'description = "Information-adaptive pixel art engine (Rust + Rayon CPU + wgpu GPU)"\n'
         'requires-python = ">=3.10"\n\n'
+        "[project.optional-dependencies]\n"
+        'pillow = ["pillow>=10.0.0"]\n\n'
         "[tool.maturin]\n"
         'manifest-path = "crates/pixelator-py/Cargo.toml"\n'
         'python-source = "crates/pixelator-py/python"\n'
