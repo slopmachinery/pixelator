@@ -132,6 +132,8 @@
     <label><input type="checkbox" id="nearest">Nearest</label>
     <label><input type="checkbox" id="useGpu">WebGPU</label>
     <button id="runBtn">Run</button>
+    <button id="dl1xBtn" disabled>Download 1x</button>
+    <button id="dl4xBtn" disabled>Download 4x</button>
   </div>
   <div class="progress-wrap">
     <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
@@ -154,6 +156,8 @@
     const stageLabel = document.getElementById("stageLabel");
     const progressFill = document.getElementById("progressFill");
     const runBtn = document.getElementById("runBtn");
+    const dl1xBtn = document.getElementById("dl1xBtn");
+    const dl4xBtn = document.getElementById("dl4xBtn");
     const srcCanvas = document.getElementById("srcCanvas");
     const outCanvas = document.getElementById("outCanvas");
     const srcCtx = srcCanvas.getContext("2d", { willReadFrequently: true });
@@ -162,8 +166,10 @@
 
     let gpuPixelator = null;
     let loaded = false;
+    let hasOutput = false;
     let hasAlpha = false;
     let running = false;
+    let sourceBaseName = "pixelated";
 
     function setProgress(stage, ratio) {
       const pct = Math.round(Math.max(0, Math.min(1, ratio)) * 100);
@@ -211,6 +217,7 @@
     document.getElementById("fileInput").onchange = async (e) => {
       const file = e.target.files[0];
       if (!file) return;
+      sourceBaseName = file.name.replace(/\.[^.]+$/, "") || "pixelated";
       await onProgress("Decoding image...", 0.05);
       const bmp = await createImageBitmap(file);
       srcCanvas.width = bmp.width;
@@ -230,6 +237,8 @@
       if (!loaded || running) return;
       running = true;
       runBtn.disabled = true;
+      dl1xBtn.disabled = true;
+      dl4xBtn.disabled = true;
       try {
         const inW = srcCanvas.width;
         const inH = srcCanvas.height;
@@ -271,6 +280,7 @@
         const outData = new ImageData(new Uint8ClampedArray(res.rgba), res.width, res.height);
         outCtx.putImageData(outData, 0, 0);
         res.free();
+        hasOutput = true;
 
         progressFill.style.width = "100%";
         stageLabel.textContent = `Done (${useGpu ? "WebGPU" : "WASM CPU"}): ${outW}x${outH} in ${dt} ms`;
@@ -279,10 +289,36 @@
       } finally {
         running = false;
         runBtn.disabled = false;
+        dl1xBtn.disabled = !hasOutput;
+        dl4xBtn.disabled = !hasOutput;
       }
     }
 
+    function downloadOutput(scale) {
+      if (!hasOutput || outCanvas.width === 0 || outCanvas.height === 0) return;
+      let targetCanvas = outCanvas;
+      if (scale > 1) {
+        targetCanvas = document.createElement("canvas");
+        targetCanvas.width = outCanvas.width * scale;
+        targetCanvas.height = outCanvas.height * scale;
+        const ctx = targetCanvas.getContext("2d");
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(outCanvas, 0, 0, targetCanvas.width, targetCanvas.height);
+      }
+      targetCanvas.toBlob((blob) => {
+        if (!blob) return;
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${sourceBaseName}_${scale}x.png`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }, "image/png");
+    }
+
     runBtn.onclick = run;
+    dl1xBtn.onclick = () => downloadOutput(1);
+    dl4xBtn.onclick = () => downloadOutput(4);
   </script>
 </body>
 </html>
