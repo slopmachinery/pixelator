@@ -2,33 +2,126 @@
 <html lang="ja">
 <head>
   <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Pixelator Video WASM Demo</title>
   <style>
-    body { font-family: system-ui, sans-serif; background: #181a1f; color: #e8eaed; margin: 24px; }
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100dvw;
+      height: 100dvh;
+      overflow: hidden;
+      font-family: system-ui, sans-serif;
+      background: #181a1f;
+      color: #e8eaed;
+    }
+    body {
+      display: flex;
+      flex-direction: column;
+      padding: 12px 16px;
+      gap: 10px;
+    }
+    h2 {
+      margin: 0;
+      font-size: 18px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
     a { color: #6ea8fe; }
-    .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 12px; }
-    label { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 12px;
+      align-items: center;
+      flex-shrink: 0;
+    }
+    label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
     .progress-wrap {
-      display: flex; align-items: center; gap: 12px;
-      margin-bottom: 16px; max-width: 720px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      max-width: 720px;
+      width: 100%;
+      flex-shrink: 0;
     }
     .progress-track {
-      flex: 1; height: 10px; border-radius: 5px;
-      background: #2b2f38; overflow: hidden; border: 1px solid #3c4250;
+      flex: 1;
+      height: 10px;
+      border-radius: 5px;
+      background: #2b2f38;
+      overflow: hidden;
+      border: 1px solid #3c4250;
     }
     .progress-fill {
-      height: 100%; width: 0%;
+      height: 100%;
+      width: 0%;
       background: linear-gradient(90deg, #4f8cff, #48d1cc);
       transition: width 80ms linear;
     }
-    #stageLabel { font-size: 13px; color: #9aa0a6; min-width: 300px; }
-    .stage { display: flex; gap: 16px; flex-wrap: wrap; align-items: flex-start; margin-bottom: 12px; }
-    video, canvas {
-      border: 1px solid #444; background: #111;
-      max-width: 480px;
+    #stageLabel { font-size: 13px; color: #9aa0a6; min-width: 260px; }
+    .stage {
+      flex: 1;
+      min-height: 0;
+      min-width: 0;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-rows: minmax(0, 1fr);
+      gap: 12px;
     }
-    canvas { image-rendering: pixelated; }
-    .playback { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    @media (max-width: 720px) {
+      .stage {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: repeat(2, minmax(0, 1fr));
+      }
+    }
+    .pane {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      border: 1px solid #323742;
+      border-radius: 6px;
+      background: #111317;
+      overflow: hidden;
+    }
+    .pane-header {
+      flex-shrink: 0;
+      padding: 4px 10px;
+      font-size: 12px;
+      color: #9aa0a6;
+      background: #1e2128;
+      border-bottom: 1px solid #323742;
+    }
+    .pane-body {
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 8px;
+      overflow: hidden;
+      background: #111317;
+    }
+    .pane-body video,
+    .pane-body canvas {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+    }
+    #outCanvas { image-rendering: pixelated; }
+    .playback {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      flex-shrink: 0;
+    }
     button:disabled { opacity: 0.5; cursor: not-allowed; }
   </style>
 </head>
@@ -64,13 +157,13 @@
   </div>
 
   <div class="stage">
-    <div>
-      <div style="font-size:12px;color:#9aa0a6;margin-bottom:4px;">Source Video</div>
-      <video id="srcVideo" controls muted playsinline style="width:420px;"></video>
+    <div class="pane">
+      <div class="pane-header">Source Video</div>
+      <div class="pane-body"><video id="srcVideo" controls muted playsinline></video></div>
     </div>
-    <div>
-      <div style="font-size:12px;color:#9aa0a6;margin-bottom:4px;">Pixelated Output</div>
-      <canvas id="outCanvas" style="width:420px;height:236px;"></canvas>
+    <div class="pane">
+      <div class="pane-header">Pixelated Output</div>
+      <div class="pane-body"><canvas id="outCanvas"></canvas></div>
     </div>
   </div>
 
@@ -349,8 +442,6 @@
 
         outCanvas.width = rw;
         outCanvas.height = rh;
-        outCanvas.style.width = "420px";
-        outCanvas.style.height = `${Math.round(420 * (rh / rw))}px`;
 
         frameSlider.max = String(Math.max(0, outFrames.length - 1));
         frameSlider.disabled = false;
